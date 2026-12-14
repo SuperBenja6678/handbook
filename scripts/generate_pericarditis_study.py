@@ -12,7 +12,10 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-DEEPSEEK_API_KEY = "sk-07e1ff9fcdde4d72a4bcec8c6919f9d9"
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
+if not DEEPSEEK_API_KEY:
+    print("ERROR: Set DEEPSEEK_API_KEY environment variable.", file=sys.stderr)
+    raise SystemExit(1)
 DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-v4-flash"
 
