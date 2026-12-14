@@ -43,7 +43,7 @@ export default function SystemQuizView({ system, onBack }: { system: string; onB
         if (slugs.length === 0) throw new Error(`No quiz topics found for ${system}`);
         return Promise.all(
           slugs.map((slug) =>
-            fetch(`/data/questions/${slug}.json`).then((r) => {
+            fetch(`/data/questions/${encodeURIComponent(slug)}.json`).then((r) => {
               if (!r.ok) throw new Error(`HTTP ${r.status} for ${slug}`);
               return r.json() as Promise<QuestionSet>;
             })

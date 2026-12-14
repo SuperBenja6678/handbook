@@ -14,7 +14,7 @@ Usage:
   python scripts/generate_questions.py --slug ulcerative-colitis --per-angle 5
 
 Reads DEEPSEEK_API_KEY from the environment or from .env (gitignored).
-Writes data/questions/<slug>.json and prints a readable digest.
+Writes public/data/questions/<slug>.json and prints a readable digest.
 """
 
 import argparse
@@ -203,7 +203,7 @@ def extract_json(text):
 # ---------------------------------------------------------------------------
 
 def load_entry(slug, mode):
-    path = PROJECT_ROOT / "data" / "entries" / f"{slug}.{mode}.json"
+    path = PROJECT_ROOT / "public" / "data" / "entries" / f"{slug}.{mode}.json"
     if not path.exists():
         return None
     return json.loads(path.read_text(encoding="utf-8"))
@@ -405,7 +405,7 @@ def main():
     if not args.slug and not args.system and not args.all:
         parser.error("provide --slug, --system, or --all")
 
-    out_dir = PROJECT_ROOT / "data" / "questions"
+    out_dir = PROJECT_ROOT / "public" / "data" / "questions"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # ---- Single topic (meta from the entry; keeps the readable digest) ----

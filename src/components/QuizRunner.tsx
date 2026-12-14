@@ -6,9 +6,10 @@
  * question list — callers (TopicQuiz, SystemQuizView) handle fetching.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, X, RotateCcw, ChevronRight, Trophy } from 'lucide-react';
 import type { QuizQuestion } from '@/lib/types';
+import { shuffle, withShuffledOptions } from '@/lib/quiz';
 
 const ANGLE_LABELS: Record<string, string> = {
   recognise: 'Recognise',
@@ -28,72 +29,96 @@ const DIFFICULTY_STYLE: Record<string, string> = {
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
-function shuffle<T>(arr: T[]): T[] {
-  const a = [...arr];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-}
-
 export default function QuizRunner({ questions }: { questions: QuizQuestion[] }) {
   const [angle, setAngle] = useState<string>('all');
-  const [deck, setDeck] = useState<QuizQuestion[]>([]);
+  const [round, setRound] = useState(0);
   const [idx, setIdx] = useState(0);
-  const [selected, setSelected] = useState<number | null>(null);
-  const [score, setScore] = useState(0);
-  const [finished, setFinished] = useState(false);
+  const [answers, setAnswers] = useState<Record<number, number>>({});
 
   // A deck spanning >1 topic (system-wide practice) reveals which topic a
   // question was about only AFTER answering — showing it beforehand would
   // give away "recognise the diagnosis" questions for free.
-  const multiTopic = useMemo(() => new Set(questions.map((q) => q.topic)).size > 1, [questions]);
+  const multiTopic = useMemo(() => new Set(questions.map(q => q.topic)).size > 1, [questions]);
 
   const angleCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    questions.forEach((q) => {
+    questions.forEach(q => {
       counts[q.angle] = (counts[q.angle] ?? 0) + 1;
     });
     return counts;
   }, [questions]);
 
-  function buildDeck(source: QuizQuestion[]) {
-    setDeck(shuffle(source));
-    setIdx(0);
-    setSelected(null);
-    setScore(0);
-    setFinished(false);
-  }
+  const filtered = useMemo(
+    () => (angle === 'all' ? questions : questions.filter(q => q.angle === angle)),
+    [questions, angle],
+  );
 
-  // Reset the angle filter whenever the question pool itself changes (new topic/system).
-  useEffect(() => {
-    setAngle('all');
-  }, [questions]);
-
-  // Rebuild the shuffled deck whenever the pool or the angle filter changes.
-  useEffect(() => {
-    const filtered = angle === 'all' ? questions : questions.filter((q) => q.angle === angle);
-    buildDeck(filtered);
+  const deck = useMemo(
+    () => shuffle(filtered).map(withShuffledOptions),
+    // `round` is the restart signal: bumping it reshuffles the same deck.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [questions, angle]);
+    [filtered, round],
+  );
+
+  // A new deck (different filter, topic or restart) always starts from the top.
+  useEffect(() => {
+    setIdx(0);
+    setAnswers({});
+  }, [deck]);
 
   const current = deck[idx];
+  const selected = answers[idx] ?? null;
+  const finished = deck.length > 0 && idx >= deck.length;
 
-  function answer(i: number) {
-    if (selected !== null || !current) return;
-    setSelected(i);
-    if (i === current.answerIndex) setScore((s) => s + 1);
-  }
+  const score = useMemo(
+    () =>
+      Object.entries(answers).filter(
+        ([questionIndex, choice]) => deck[Number(questionIndex)]?.answerIndex === choice,
+      ).length,
+    [answers, deck],
+  );
 
-  function next() {
-    if (idx + 1 >= deck.length) {
-      setFinished(true);
-      return;
-    }
-    setIdx(idx + 1);
-    setSelected(null);
-  }
+  const answer = useCallback(
+    (choice: number) => {
+      setAnswers(prev => (prev[idx] !== undefined ? prev : { ...prev, [idx]: choice }));
+    },
+    [idx],
+  );
+
+  const next = useCallback(() => {
+    setIdx(current => Math.min(current + 1, deck.length));
+  }, [deck.length]);
+
+  // 1-5 (or A-E) answers, Enter/→ advances — the whole quiz is keyboard-drivable.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (!current) return;
+
+      if (selected === null) {
+        const numeric = Number(event.key);
+        if (numeric >= 1 && numeric <= current.options.length) {
+          event.preventDefault();
+          answer(numeric - 1);
+          return;
+        }
+        const letterIndex = LETTERS.indexOf(event.key.toUpperCase());
+        if (letterIndex >= 0 && letterIndex < current.options.length) {
+          event.preventDefault();
+          answer(letterIndex);
+        }
+        return;
+      }
+
+      if (event.key === 'Enter' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        next();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [answer, next, selected, current]);
 
   return (
     <div>
@@ -102,7 +127,7 @@ export default function QuizRunner({ questions }: { questions: QuizQuestion[] })
         <AngleChip active={angle === 'all'} onClick={() => setAngle('all')}>
           All ({questions.length})
         </AngleChip>
-        {ANGLE_ORDER.filter((a) => angleCounts[a]).map((a) => (
+        {ANGLE_ORDER.filter(a => angleCounts[a]).map(a => (
           <AngleChip key={a} active={angle === a} onClick={() => setAngle(a)}>
             {ANGLE_LABELS[a]} ({angleCounts[a]})
           </AngleChip>
@@ -110,7 +135,7 @@ export default function QuizRunner({ questions }: { questions: QuizQuestion[] })
       </div>
 
       {finished ? (
-        <ResultCard score={score} total={deck.length} onRestart={() => buildDeck(deck)} />
+        <ResultCard score={score} total={deck.length} onRestart={() => setRound(r => r + 1)} />
       ) : current ? (
         <div className="max-w-2xl">
           {/* Progress */}
@@ -218,9 +243,14 @@ export default function QuizRunner({ questions }: { questions: QuizQuestion[] })
               </button>
             </div>
           )}
+          <p className="mt-3 text-[11px] text-slate-400">
+            Press 1&ndash;5 to answer, Enter to continue.
+          </p>
         </div>
       ) : (
-        <p className="text-sm text-slate-400">No questions in this filter.</p>
+        <div className="max-w-md rounded-lg border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500">
+          No questions in this filter.
+        </div>
       )}
     </div>
   );
@@ -238,6 +268,7 @@ function AngleChip({
   return (
     <button
       onClick={onClick}
+      aria-pressed={active}
       className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
         active
           ? 'border-slate-900 bg-slate-900 text-white'

@@ -32,13 +32,16 @@ export default function TopicQuiz({ slug }: { slug: string }) {
     setFile(null);
     let cancelled = false;
 
-    fetch(`/data/questions/${slug}.json`)
+    const url = `/data/questions/${encodeURIComponent(slug)}.json`;
+
+    fetch(url)
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
       })
       .then((data: QuestionSet) => {
         if (cancelled) return;
+        if (!data.questions?.length) throw new Error('This topic has no questions yet');
         cacheRef.current.set(slug, data);
         setFile(data);
         setLoading(false);
