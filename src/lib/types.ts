@@ -55,7 +55,7 @@ export interface ClinicalEntry {
   acuity: Acuity;
   oneLiner: string;
   sections: Record<string, string>;
-  rawMarkdown: string;
+  rawMarkdown?: string;
   metadata?: {
     model: string;
     mode?: EntryMode;
@@ -142,32 +142,65 @@ export const ACUITY_META: Record<Acuity, { label: string; className: string }> =
 };
 
 /**
- * Normalize a section name for fuzzy matching against `sections` keys.
- * DeepSeek occasionally returns curly quotes / extra spaces; we don't want
- * to break rendering over minor punctuation drift.
+ * Normalize a section name for matching against `sections` keys.
+ *
+ * Generated content drifts in punctuation: the same section can come back as
+ * "The Patient You'll See" or "The Patient You\u2019ll See", and as
+ * "High-Yield" or "High\u2011Yield" (non-breaking hyphen). Matching is done on
+ * a normalized form so those variants are the same section, never a missing
+ * one. `scripts/validate_data.py` mirrors this function in Python so CI fails
+ * when the two disagree.
  */
 export function normalizeSectionName(s: string): string {
   return s
+    .normalize('NFC')
     .toLowerCase()
-    .replace(/[\u201c\u201d\u2018\u2019]/g, '"') // curly quotes -> straight
-    .replace(/[\u2013\u2014]/g, '-')             // en/em dash -> hyphen
+    .replace(/[\u2018\u2019\u201a\u201b\u2032\u00b4`]/g, "'") // curly apostrophes
+    .replace(/[\u201c\u201d\u201e\u2033]/g, '"')                // curly double quotes
+    .replace(/[\u2010-\u2015\u2212]/g, '-')                     // all dash variants
+    .replace(/[\u00a0\u200b]/g, ' ')                             // nbsp / zero-width
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+/** Last-resort key: letters and digits only, with any numbering prefix removed. */
+function compactSectionName(s: string): string {
+  return normalizeSectionName(s)
+    .replace(/^\d+\.\s*/, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
 /**
- * Look up a section's content from `sections` by normalized name match.
+ * Look up a section's content by name: exact key, then normalized name, then a
+ * punctuation-insensitive key. Returns the content, or undefined when the entry
+ * genuinely has no such section.
  */
 export function findSectionContent(
   sections: Record<string, string>,
   metaName: string
 ): string | undefined {
-  const target = normalizeSectionName(metaName);
-  // Direct match first
   if (sections[metaName]) return sections[metaName];
-  // Normalized match
+
+  const target = normalizeSectionName(metaName);
   for (const key of Object.keys(sections)) {
     if (normalizeSectionName(key) === target) return sections[key];
   }
+
+  const compact = compactSectionName(metaName);
+  for (const key of Object.keys(sections)) {
+    if (compactSectionName(key) === compact) return sections[key];
+  }
+
   return undefined;
+}
+
+/**
+ * Split the canonical sections into the ones this entry covers and the ones it
+ * does not, so the viewer can show a gap instead of silently rendering nothing.
+ */
+export function resolveSections(
+  sections: Record<string, string>,
+  meta: SectionMeta[]
+): { meta: SectionMeta; content: string | undefined }[] {
+  return meta.map(m => ({ meta: m, content: findSectionContent(sections, m.name) }));
 }
