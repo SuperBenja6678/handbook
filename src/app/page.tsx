@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -30,6 +30,7 @@ import {
   ShieldAlert,
   Menu,
   Loader2,
+  Home as HomeIcon,
 } from 'lucide-react';
 
 import {
@@ -43,12 +44,23 @@ import {
   ACUITY_META,
   WARD_SECTION_META,
   STUDY_SECTION_META,
-  findSectionContent,
+  resolveSections,
   type ClinicalEntry,
   type EntryMode,
   type SectionMeta,
   type Acuity,
 } from '@/lib/types';
+import { buildRouteUrl, parseRoute } from '@/lib/url-state';
+import {
+  buildSearchIndex,
+  contentMatches,
+  tokenizeQuery,
+  MIN_QUERY_LENGTH,
+  type SearchIndex,
+  type SearchIndexRow,
+} from '@/lib/search';
+import { LEGACY_STORAGE_KEYS, STORAGE_KEYS } from '@/lib/storage';
+import { usePersistentState } from '@/hooks/use-persistent-state';
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   Stethoscope,
@@ -78,30 +90,26 @@ interface TopicListItem {
   highYield: boolean;
 }
 
+interface TopicGroup {
+  system: string;
+  topics: TopicListItem[];
+}
+
 /* ------------------------------------------------------------------ */
 /* HOME — root component                                              */
 /* ------------------------------------------------------------------ */
 
-const NOTES_STORAGE_KEY = 'handbook.notesByTopic';
-const BOOKMARKS_STORAGE_KEY = 'handbook.bookmarks';
-
-function readStoredJson<T>(key: string, fallback: T): T {
-  if (typeof window === 'undefined') return fallback;
-  try {
-    const raw = window.localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 export default function Home() {
   const [query, setQuery] = useState('');
-  const [notesByTopic, setNotesByTopic] = useState<Record<string, string>>(() =>
-    readStoredJson(NOTES_STORAGE_KEY, {}),
+  const [notesByTopic, setNotesByTopic] = usePersistentState<Record<string, string>>(
+    STORAGE_KEYS.notes,
+    {},
+    { legacyKeys: LEGACY_STORAGE_KEYS.notes },
   );
-  const [bookmarks, setBookmarks] = useState<Record<string, boolean>>(() =>
-    readStoredJson(BOOKMARKS_STORAGE_KEY, {}),
+  const [bookmarks, setBookmarks] = usePersistentState<Record<string, boolean>>(
+    STORAGE_KEYS.bookmarks,
+    {},
+    { legacyKeys: LEGACY_STORAGE_KEYS.bookmarks },
   );
   const [mode, setMode] = useState<EntryMode>('WARD');
   const [activeSlug, setActiveSlug] = useState<string | null>(null);
@@ -115,6 +123,7 @@ export default function Home() {
   const [topicList, setTopicList] = useState<TopicListItem[] | null>(null);
   const [manifestLoading, setManifestLoading] = useState(true);
   const [manifestError, setManifestError] = useState<string | null>(null);
+  const [searchIndex, setSearchIndex] = useState<SearchIndex | null>(null);
 
   const [loadedBundle, setLoadedBundle] = useState<{ ward: ClinicalEntry; study: ClinicalEntry } | null>(null);
   const [entryLoading, setEntryLoading] = useState(false);
@@ -138,6 +147,50 @@ export default function Home() {
       });
   }, []);
 
+  // 1b. Deep links: the URL is the source of truth on first load and on
+  // back/forward, so a topic link survives a refresh and can be shared.
+  const routeReady = useRef(false);
+  const userNavigated = useRef(false);
+  const routeRef = useRef({ topic: activeSlug, system: selectedSystem, mode });
+
+  // Declared before the sync effects so they always read the current route.
+  useEffect(() => {
+    routeRef.current = { topic: activeSlug, system: selectedSystem, mode };
+  });
+
+  useEffect(() => {
+    const applyRoute = () => {
+      const route = parseRoute(window.location.search);
+      setActiveSlug(route.topic);
+      setSelectedSystem(route.system);
+      setMode(route.mode);
+    };
+    applyRoute();
+    routeReady.current = true;
+    window.addEventListener('popstate', applyRoute);
+    return () => window.removeEventListener('popstate', applyRoute);
+  }, []);
+
+  // The URL is only rewritten in response to a reader's action. Applying an
+  // incoming deep link, or a Back/Forward jump, must never overwrite the URL
+  // with state that has not caught up yet.
+  const syncUrl = useCallback((historyMode: 'push' | 'replace') => {
+    if (!routeReady.current || !userNavigated.current) return;
+    const url = buildRouteUrl(window.location.pathname, routeRef.current);
+    if (url === window.location.pathname + window.location.search) return;
+    window.history[historyMode === 'push' ? 'pushState' : 'replaceState'](null, '', url);
+  }, []);
+
+  // Navigating to a topic/system/quiz creates a history entry...
+  useEffect(() => {
+    syncUrl('push');
+  }, [activeSlug, selectedSystem, syncUrl]);
+
+  // ...switching between Ward and Study does not.
+  useEffect(() => {
+    syncUrl('replace');
+  }, [mode, syncUrl]);
+
   // 2. Fetch topic content when activeSlug changes
   useEffect(() => {
     if (!activeSlug) {
@@ -156,10 +209,17 @@ export default function Home() {
 
     setEntryLoading(true);
     let cancelled = false;
+    const slug = encodeURIComponent(activeSlug);
 
     Promise.all([
-      fetch(`/data/entries/${activeSlug}.ward.json`).then(r => r.json()),
-      fetch(`/data/entries/${activeSlug}.study.json`).then(r => r.json()),
+      fetch(`/data/entries/${slug}.ward.json`).then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      }),
+      fetch(`/data/entries/${slug}.study.json`).then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      }),
     ])
       .then(([ward, study]) => {
         if (cancelled) return;
@@ -178,15 +238,6 @@ export default function Home() {
     return () => { cancelled = true; };
   }, [activeSlug]);
 
-  // Persist notes and bookmarks locally so they survive reloads / app restarts
-  useEffect(() => {
-    window.localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(notesByTopic));
-  }, [notesByTopic]);
-
-  useEffect(() => {
-    window.localStorage.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(bookmarks));
-  }, [bookmarks]);
-
   // 3. Derive data from topicList
   const topicsBySystem = useMemo(() => {
     if (!topicList) return {} as Record<string, TopicListItem[]>;
@@ -201,7 +252,7 @@ export default function Home() {
     return Object.keys(topicsBySystem).sort();
   }, [topicsBySystem]);
 
-  const allGroups = useMemo(() => {
+  const allGroups = useMemo<TopicGroup[]>(() => {
     return systemsOrdered.map(sys => ({
       system: sys,
       topics: topicsBySystem[sys],
@@ -221,24 +272,59 @@ export default function Home() {
 
   const sectionMeta: SectionMeta[] = mode === 'WARD' ? WARD_SECTION_META : STUDY_SECTION_META;
 
-  // 5. Filtered groups (for sidebar + system search)
-  const filteredGroups = useMemo(() => {
-    if (!query.trim()) {
-      return allGroups;
+  // 5. Search: title/system matching works off the manifest we already have;
+  // content matching needs the lazily-fetched token index.
+  const trimmedQuery = query.trim();
+  const searching = trimmedQuery.length >= MIN_QUERY_LENGTH;
+  const searchTokens = useMemo(() => tokenizeQuery(trimmedQuery), [trimmedQuery]);
+
+  useEffect(() => {
+    if (!searching || searchIndex) return;
+    let cancelled = false;
+    fetch('/data/search-index.json')
+      .then(r => (r.ok ? r.json() : []))
+      .then((rows: SearchIndexRow[]) => {
+        if (!cancelled) setSearchIndex(buildSearchIndex(rows));
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [searching, searchIndex]);
+
+  const matchesLabel = useCallback(
+    (t: TopicListItem) => {
+      const q = trimmedQuery.toLowerCase();
+      return (
+        t.title.toLowerCase().includes(q) ||
+        t.system.toLowerCase().includes(q) ||
+        (t.subSystem ?? '').toLowerCase().includes(q)
+      );
+    },
+    [trimmedQuery],
+  );
+
+  // Topics found only inside the entry text, so the sidebar can say why they matched.
+  const contentMatchedSlugs = useMemo(() => {
+    const matched = new Set<string>();
+    if (!searching || !topicList) return matched;
+    for (const topic of topicList) {
+      if (matchesLabel(topic)) continue;
+      if (contentMatches(searchIndex, topic.slug, searchTokens)) matched.add(topic.slug);
     }
-    const q = query.toLowerCase();
+    return matched;
+  }, [searching, topicList, matchesLabel, searchIndex, searchTokens]);
+
+  // 6. Filtered groups (for sidebar + system search)
+  const filteredGroups = useMemo<TopicGroup[]>(() => {
+    if (!searching) return allGroups;
     return systemsOrdered
       .map(sys => ({
         system: sys,
         topics: topicsBySystem[sys].filter(
-          t =>
-            t.title.toLowerCase().includes(q) ||
-            t.system.toLowerCase().includes(q) ||
-            t.subSystem.toLowerCase().includes(q),
+          t => matchesLabel(t) || contentMatchedSlugs.has(t.slug),
         ),
       }))
       .filter(g => g.topics.length > 0);
-  }, [query, allGroups, systemsOrdered, topicsBySystem]);
+  }, [searching, allGroups, systemsOrdered, topicsBySystem, matchesLabel, contentMatchedSlugs]);
 
   const totalTopics = topicList ? topicList.length : 0;
   const totalSystems = systemsOrdered.length;
@@ -246,6 +332,7 @@ export default function Home() {
   const bookmarked = activeSlug ? !!bookmarks[activeSlug] : false;
 
   const handleSelectTopic = (slug: string) => {
+    userNavigated.current = true;
     setActiveSlug(slug);
     setSelectedSystem(null);
     setQuery('');
@@ -253,19 +340,30 @@ export default function Home() {
   };
 
   const handleSelectSystem = (system: string) => {
+    userNavigated.current = true;
     setSelectedSystem(system);
     setActiveSlug(null);
     setQuery('');
+    setTopicsSheetOpen(false);
   };
 
   const handleLogoClick = () => {
+    userNavigated.current = true;
     setActiveSlug(null);
     setSelectedSystem(null);
   };
 
-  const handleNotesChange = (val: string) => {
-    if (!activeSlug) return;
-    setNotesByTopic(prev => ({ ...prev, [activeSlug]: val }));
+  const handleNotesChange = useCallback(
+    (val: string) => {
+      if (!activeSlug) return;
+      setNotesByTopic(prev => ({ ...prev, [activeSlug]: val }));
+    },
+    [activeSlug, setNotesByTopic],
+  );
+
+  const handleSetMode = (next: EntryMode) => {
+    userNavigated.current = true;
+    setMode(next);
   };
 
   const handleBookmark = () => {
@@ -316,7 +414,6 @@ export default function Home() {
           filteredGroups={filteredGroups}
           query={query}
           onSelectSystem={handleSelectSystem}
-          bookmarks={bookmarks}
           highYieldCount={highYieldCount}
           allGroups={allGroups}
         />
@@ -337,6 +434,7 @@ export default function Home() {
               query={query}
               activeSlug={activeSlug}
               bookmarks={bookmarks}
+              contentMatchedSlugs={contentMatchedSlugs}
               onSelectTopic={handleSelectTopic}
               totalTopics={totalTopics}
             />
@@ -354,7 +452,7 @@ export default function Home() {
                 <EntryHeader
                   entry={entry}
                   mode={mode}
-                  setMode={setMode}
+                  setMode={handleSetMode}
                   bookmarked={bookmarked}
                   setBookmarked={handleBookmark}
                 />
@@ -363,8 +461,15 @@ export default function Home() {
                 </div>
               </>
             ) : (
-              <div className="flex-1 flex items-center justify-center text-sm text-slate-400">
-                Topic not found
+              <div className="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-slate-400 px-6 text-center">
+                <p>Topic not found.</p>
+                <button
+                  onClick={handleLogoClick}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+                >
+                  <HomeIcon className="w-3.5 h-3.5" />
+                  Back to all systems
+                </button>
               </div>
             )}
           </main>
@@ -376,7 +481,6 @@ export default function Home() {
                 entry={entry}
                 notes={notes}
                 onNotesChange={handleNotesChange}
-                mode={mode}
               />
             )}
           </aside>
@@ -401,6 +505,7 @@ export default function Home() {
               query={query}
               activeSlug={activeSlug}
               bookmarks={bookmarks}
+              contentMatchedSlugs={contentMatchedSlugs}
               onSelectTopic={handleSelectTopic}
               totalTopics={totalTopics}
             />
@@ -426,8 +531,6 @@ export default function Home() {
                 entry={entry}
                 notes={notes}
                 onNotesChange={handleNotesChange}
-                mode={mode}
-                fillHeight
               />
             )}
           </div>
@@ -447,19 +550,19 @@ function Dashboard({
   filteredGroups,
   query,
   onSelectSystem,
-  bookmarks,
   highYieldCount,
   allGroups,
 }: {
   totalTopics: number;
   totalSystems: number;
-  filteredGroups: { system: string; topics: TopicListItem[] }[];
+  filteredGroups: TopicGroup[];
   query: string;
   onSelectSystem: (system: string) => void;
-  bookmarks: Record<string, boolean>;
   highYieldCount: number;
-  allGroups: { system: string; topics: TopicListItem[] }[];
+  allGroups: TopicGroup[];
 }) {
+  const filtered = query.trim().length > 0;
+  const groups = filtered ? filteredGroups : allGroups;
   return (
     <div className="flex-1 max-w-[1100px] mx-auto w-full px-4 sm:px-6 py-6 sm:py-10">
       {/* Hero */}
@@ -493,10 +596,10 @@ function Dashboard({
 
       {/* Systems grid */}
       <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-4">
-        Browse by System
+        {filtered ? 'Matching Systems' : 'Browse by System'}
       </h2>
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-3">
-        {(query ? filteredGroups : allGroups).map(group => (
+        {groups.map(group => (
           <button
             key={group.system}
             onClick={() => onSelectSystem(group.system)}
@@ -510,9 +613,9 @@ function Dashboard({
             </div>
           </button>
         ))}
-        {query && filteredGroups.length === 0 && (
+        {filtered && groups.length === 0 && (
           <div className="col-span-full text-center py-10 text-sm text-slate-400">
-            No systems match &ldquo;{query}&rdquo;
+            No topics match &ldquo;{query}&rdquo;
           </div>
         )}
       </div>
@@ -552,7 +655,9 @@ function SystemDashboard({
         <ChevronRight className="w-4 h-4 rotate-180" />
         All Systems
       </button>
-      <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mb-1">{system}</h1>
+      <div className="flex items-start justify-between gap-3 flex-wrap mb-1">
+        <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{system}</h1>
+      </div>
       <p className="text-sm text-slate-500 mb-6">
         {topics.length} {topics.length === 1 ? 'topic' : 'topics'}
       </p>
@@ -606,13 +711,15 @@ function TopicBrowser({
   query,
   activeSlug,
   bookmarks,
+  contentMatchedSlugs,
   onSelectTopic,
   totalTopics,
 }: {
-  filteredGroups: { system: string; topics: TopicListItem[] }[];
+  filteredGroups: TopicGroup[];
   query: string;
   activeSlug: string | null;
   bookmarks: Record<string, boolean>;
+  contentMatchedSlugs: Set<string>;
   onSelectTopic: (slug: string) => void;
   totalTopics: number;
 }) {
@@ -638,6 +745,7 @@ function TopicBrowser({
               {group.topics.map(t => {
                 const isActive = t.slug === activeSlug;
                 const isBookmarked = !!bookmarks[t.slug];
+                const matchedContent = contentMatchedSlugs.has(t.slug);
                 return (
                   <li key={t.slug}>
                     <button
@@ -685,6 +793,17 @@ function TopicBrowser({
                               <Zap className="w-2.5 h-2.5" /> HY
                             </span>
                           )}
+                          {matchedContent && (
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
+                                isActive
+                                  ? 'bg-white/15 text-white border-white/20'
+                                  : 'bg-slate-50 text-slate-500 border-slate-200'
+                              }`}
+                            >
+                              in text
+                            </span>
+                          )}
                           {t.subSystem && (
                             <span
                               className={`text-[10px] truncate ${
@@ -721,17 +840,13 @@ function NotesPanel({
   entry,
   notes,
   onNotesChange,
-  mode,
-  fillHeight = false,
 }: {
   entry: ClinicalEntry;
   notes: string;
   onNotesChange: (v: string) => void;
-  mode: EntryMode;
-  fillHeight?: boolean;
 }) {
   return (
-    <div className={`flex flex-col ${fillHeight ? 'h-full' : 'h-full'}`}>
+    <div className="flex flex-col h-full">
       <div className="flex items-center gap-2 px-1 pb-3 border-b border-slate-100">
         <StickyNote className="w-4 h-4 text-slate-500" />
         <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
@@ -745,9 +860,13 @@ function NotesPanel({
       <textarea
         value={notes}
         onChange={e => onNotesChange(e.target.value)}
+        aria-label={`Notes for ${entry.title}`}
         placeholder={`Add your own annotations for ${entry.title}…\n\n(e.g. saw a case on ward 7, treated with X, responded well)`}
         className="flex-1 mt-2 w-full resize-none rounded-md border border-slate-200 p-2 text-xs font-mono text-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-300 placeholder:text-slate-400 min-h-[200px]"
       />
+      <p className="mt-2 text-[10px] text-slate-400">
+        Saved in this browser. Notes are private to this device.
+      </p>
     </div>
   );
 }
@@ -795,17 +914,20 @@ function Header({
           </div>
           <div className="hidden sm:block text-left">
             <div className="text-sm font-semibold text-slate-900 leading-tight">Clinical Handbook</div>
-            <div className="text-[10px] text-slate-500 leading-tight">Personal medical reference</div>
+            <div className="text-[10px] text-slate-500 leading-tight">
+              {isHome ? 'Personal medical reference' : `${totalTopics} topics`}
+            </div>
           </div>
         </button>
 
         <div className="flex-1 max-w-xl relative min-w-0">
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
           <input
-            type="text"
+            type="search"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="Search topics…"
+            placeholder="Search topics and text…"
+            aria-label="Search topics"
             className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-slate-300 focus:bg-white placeholder:text-slate-400"
           />
         </div>
@@ -840,7 +962,7 @@ function EntryHeader({
   bookmarked: boolean;
   setBookmarked: () => void;
 }) {
-  const acuity = ACUITY_META[entry.acuity];
+  const acuity = ACUITY_META[entry.acuity] ?? ACUITY_META.ROUTINE;
   return (
     <div className="border-b border-slate-200 bg-gradient-to-b from-slate-50 to-white px-4 sm:px-8 py-4 sm:py-5">
       <div className="flex items-center gap-2 text-[11px] text-slate-500 mb-2 flex-wrap">
@@ -857,8 +979,8 @@ function EntryHeader({
           <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold text-slate-900 leading-tight">
             {entry.title}
           </h1>
-          <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-            {entry.oneLiner}
+          <p className={`mt-2 text-sm leading-relaxed ${entry.oneLiner ? 'text-slate-600' : 'text-slate-400 italic'}`}>
+            {entry.oneLiner || 'No one-line summary for this topic yet.'}
           </p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
@@ -867,6 +989,7 @@ function EntryHeader({
           </span>
           <button
             onClick={setBookmarked}
+            aria-pressed={bookmarked}
             className={`p-2 rounded-md border transition-colors ${
               bookmarked
                 ? 'bg-amber-50 border-amber-300 text-amber-600'
@@ -886,33 +1009,40 @@ function EntryHeader({
   );
 }
 
-function ModeToggle({ mode, setMode }: { mode: EntryMode; setMode: (m: EntryMode) => void }) {
+function ModeToggle({
+  mode,
+  setMode,
+}: {
+  mode: EntryMode;
+  setMode: (m: EntryMode) => void;
+}) {
+  const options: { value: EntryMode; icon: React.ComponentType<{ className?: string }>; label: string; hint: string }[] = [
+    { value: 'WARD', icon: Hospital, label: 'Ward', hint: '· scannable' },
+    { value: 'STUDY', icon: GraduationCap, label: 'Study', hint: '· deep' },
+  ];
   return (
-    <div className="inline-flex p-0.5 rounded-md bg-slate-100 border border-slate-200 text-xs font-medium w-full sm:w-auto">
-      <button
-        onClick={() => setMode('WARD')}
-        className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-sm transition-colors flex-1 sm:flex-initial ${
-          mode === 'WARD'
-            ? 'bg-white text-slate-900 shadow-sm'
-            : 'text-slate-500 hover:text-slate-700'
-        }`}
-      >
-        <Hospital className="w-3.5 h-3.5" />
-        <span>Ward</span>
-        <span className="hidden sm:inline text-[10px] text-slate-400 font-normal">· scannable</span>
-      </button>
-      <button
-        onClick={() => setMode('STUDY')}
-        className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-sm transition-colors flex-1 sm:flex-initial ${
-          mode === 'STUDY'
-            ? 'bg-white text-slate-900 shadow-sm'
-            : 'text-slate-500 hover:text-slate-700'
-        }`}
-      >
-        <GraduationCap className="w-3.5 h-3.5" />
-        <span>Study</span>
-        <span className="hidden sm:inline text-[10px] text-slate-400 font-normal">· deep</span>
-      </button>
+    <div
+      role="tablist"
+      aria-label="Entry mode"
+      className="inline-flex p-0.5 rounded-md bg-slate-100 border border-slate-200 text-xs font-medium w-full sm:w-auto"
+    >
+      {options.map(({ value, icon: Icon, label, hint }) => (
+        <button
+          key={value}
+          role="tab"
+          aria-selected={mode === value}
+          onClick={() => setMode(value)}
+          className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-sm transition-colors flex-1 sm:flex-initial ${
+            mode === value
+              ? 'bg-white text-slate-900 shadow-sm'
+              : 'text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <Icon className="w-3.5 h-3.5" />
+          <span>{label}</span>
+          <span className="hidden sm:inline text-[10px] text-slate-400 font-normal">{hint}</span>
+        </button>
+      ))}
     </div>
   );
 }
@@ -928,12 +1058,34 @@ function EntryBody({
   entry: ClinicalEntry;
   sectionMeta: SectionMeta[];
 }) {
+  const resolved = useMemo(() => resolveSections(entry.sections ?? {}, sectionMeta), [entry, sectionMeta]);
+  const present = resolved.filter(s => s.content).length;
+  const metadata = entry.metadata;
+
   return (
     <div className="space-y-6 max-w-3xl mx-auto">
-      {sectionMeta.map(meta => {
-        const content = findSectionContent(entry.sections, meta.name);
-        if (!content) return null;
+      {resolved.map(({ meta, content }) => {
         const Icon = ICONS[meta.iconName] || Stethoscope;
+
+        if (!content) {
+          return (
+            <section
+              key={meta.name}
+              className="rounded-lg border border-dashed border-slate-200 bg-slate-50/40 p-4 sm:p-5"
+            >
+              <div className="flex items-center gap-2">
+                <Icon className="w-4 h-4 text-slate-300" />
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">
+                  {meta.name}
+                </h2>
+              </div>
+              <p className="mt-2 text-xs text-slate-400">
+                Not written for this entry yet — check the source guideline or ask a senior.
+              </p>
+            </section>
+          );
+        }
+
         const cardBorder = meta.borderClass || 'border-slate-200';
         const cardBg = meta.bgClass || 'bg-white';
         return (
@@ -956,9 +1108,13 @@ function EntryBody({
 
       <div className="pt-4 border-t border-slate-100 text-center">
         <p className="text-[11px] text-slate-400">
-          {entry.metadata?.mode === 'STUDY' ? 'Study mode' : 'Ward mode'} · Generated by {entry.metadata?.model} ·{' '}
-          {entry.metadata?.tokensUsed?.total_tokens.toLocaleString()} tokens ·{' '}
-          {entry.metadata?.generatedAt?.slice(0, 10)}
+          {present} of {resolved.length} sections ·{' '}
+          {entry.metadata?.mode === 'STUDY' ? 'Study mode' : 'Ward mode'}
+          {metadata?.model ? ` · Generated by ${metadata.model}` : ''}
+          {metadata?.tokensUsed?.total_tokens
+            ? ` · ${metadata.tokensUsed.total_tokens.toLocaleString()} tokens`
+            : ''}
+          {metadata?.generatedAt ? ` · ${metadata.generatedAt.slice(0, 10)}` : ''}
         </p>
         <p className="text-[11px] text-slate-400 mt-1">
           Always verify dosing and protocols against local guidelines. AI-generated content may contain errors.

@@ -34,23 +34,15 @@ from generate_entry import (
 )
 
 
+sys.path.insert(0, str(Path(__file__).parent))
+from slugify import slugify  # noqa: E402
+
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 _print_lock = threading.Lock()
 
 def sanitize_slug(title):
-    """Convert a title to a safe filename slug. Handles Windows-illegal characters."""
-    import re
-    slug = title.lower()
-    # Replace anything that's not alphanumeric, space, or hyphen with a hyphen
-    # This handles Windows-illegal chars, Unicode dashes, parens, slashes, etc.
-    slug = re.sub(r'[^a-z0-9\s-]', '-', slug)
-    # Replace spaces with hyphens
-    slug = re.sub(r'\s+', '-', slug)
-    # Collapse multiple hyphens
-    slug = re.sub(r'-+', '-', slug)
-    # Strip leading/trailing hyphens
-    slug = slug.strip('-')
-    return slug
+    """Convert a title to the canonical ASCII filename slug (see slugify.py)."""
+    return slugify(title)
 
 def safe_print(*args, **kwargs):
     with _print_lock:
@@ -278,7 +270,7 @@ def main():
         print("No topics match the filter.")
         sys.exit(0)
 
-    out_dir = PROJECT_ROOT / "data" / "entries"
+    out_dir = PROJECT_ROOT / "public" / "data" / "entries"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Count how many are already done
