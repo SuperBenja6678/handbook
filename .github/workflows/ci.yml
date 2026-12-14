@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  app:
+    name: Lint, typecheck, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Reject committed API keys
+        run: |
+          if grep -rInE 'sk-[A-Za-z0-9]{20,}' \
+              --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next .; then
+            echo "::error::A hardcoded API key was committed. Read it from the environment instead."
+            exit 1
+          fi
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  data:
+    name: Validate content
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Manifests are derived, not hand-edited
+        run: python scripts/rebuild_manifests.py --check
+      - name: Search index is current
+        run: python scripts/build_search_index.py --check
+      - name: Entry and question integrity
+        run: python scripts/validate_data.py
