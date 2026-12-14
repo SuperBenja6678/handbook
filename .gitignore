@@ -1,5 +1,3 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-
 # dependencies
 node_modules
 /.pnp
@@ -29,36 +27,24 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+*.log
+dev.log
 
-# env files (can opt-in for committing if needed)
+# env files
 .env*
+!.env.example
 
 # vercel
 .vercel
 
-
 # typescript
 *.tsbuildinfo
 next-env.d.ts
-local-*
-.claude
-.z-ai-config
-*.log
-dev.log
-dev.out.log
-test
-prompt
 
-server.log
-# Skills directory
-/skills/
+# python
+__pycache__/
+*.pyc
+.venv/
 
-# Handoff + one-off scripts with sensitive data
-HANDOFF.md
-scripts/generate_pericarditis.py
-scripts/generate_pericarditis_study.py
-scripts/regenerate_*.py
-
-# Generated batch logs and comparisons
+# generated batch logs
 logs/
-data/compare/
