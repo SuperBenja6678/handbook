@@ -1,6 +1,6 @@
 """
 Batch-generate ward + study entries for a single topic via DeepSeek v4-flash.
-Saves both modes to /home/z/my-project/data/entries/<slug>.{ward,study}.json
+Saves both modes to public/data/entries/<slug>.{ward,study}.json
 
 Usage: python3 generate_entry.py "Topic Name" "System" "SubSystem" "ACUITY"
 Example: python3 generate_entry.py "Ulcerative Colitis" "Gastroenterology" "IBD" "CHRONIC"
@@ -14,6 +14,9 @@ import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+
+sys.path.insert(0, str(Path(__file__).parent))
+from slugify import slugify  # noqa: E402
 
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 if not DEEPSEEK_API_KEY:
@@ -289,10 +292,10 @@ def main():
         print(f"ERROR: invalid acuity '{acuity}'", file=sys.stderr)
         sys.exit(1)
 
-    out_dir = Path(__file__).parent.parent.resolve() / "data" / "entries"
+    out_dir = Path(__file__).parent.parent.resolve() / "public" / "data" / "entries"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    slug = title.lower().replace(" ", "-")
+    slug = slugify(title)
 
     # Ward mode
     print(f"\n=== WARD MODE: {title} ===")
