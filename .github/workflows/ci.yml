@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    name: Lint, typecheck, and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check tracked files for API key patterns
+        shell: bash
+        run: |
+          if grep -RIlE 'sk-[A-Za-z0-9]{20,}' --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.next .; then
+            echo "::error::A file contains a string matching the API key pattern. Remove it and use an environment variable."
+            exit 1
+          fi
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+
+  content:
+    name: Test and validate clinical data structure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run validator unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate published data
+        run: python scripts/validate_data.py
