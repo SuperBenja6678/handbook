@@ -11,10 +11,19 @@ import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+from load_env import load_dotenv
 
-DEEPSEEK_API_KEY = "sk-07e1ff9fcdde4d72a4bcec8c6919f9d9"
+
 DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-v4-flash"
+
+def get_api_key() -> str:
+    load_dotenv()
+    api_key = os.environ.get("DEEPSEEK_API_KEY")
+    if not api_key:
+        raise RuntimeError("Set DEEPSEEK_API_KEY in the environment before running this generator.")
+    return api_key
+
 
 PROMPT_TEMPLATE = """You are a senior clinical tutor writing a structured reference entry for a junior doctor (FY1/PRHO level) who is actively seeing patients on the ward. They may have knowledge gaps from medical school and need PATTERN RECOGNITION plus ACTIONABLE knowledge — not exam trivia, not exhaustive pathophysiology.
 
@@ -84,7 +93,7 @@ def call_deepseek(prompt: str, max_retries: int = 3) -> dict:
 
     headers = {
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+        "Authorization": f"Bearer {get_api_key()}",
     }
 
     req = Request(

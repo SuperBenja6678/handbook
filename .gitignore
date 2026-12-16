@@ -23,6 +23,8 @@ node_modules
 # misc
 .DS_Store
 *.pem
+__pycache__/
+*.py[cod]
 
 # debug
 npm-debug.log*
@@ -30,8 +32,9 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
+# env files (keep credentials local; allow only the placeholder template)
 .env*
+!.env.example
 
 # vercel
 .vercel

@@ -14,7 +14,9 @@ import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+from load_env import load_dotenv
 
+load_dotenv()
 DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
 if not DEEPSEEK_API_KEY:
     print("ERROR: Set DEEPSEEK_API_KEY environment variable.", file=sys.stderr)

@@ -25,7 +25,6 @@ Usage:
 
 import argparse
 import json
-import shutil
 import sys
 import unicodedata
 from pathlib import Path
@@ -135,7 +134,11 @@ def main() -> int:
         for ext in ("ward", "study"):
             src = SRC_ENTRIES / f"{slug}.{ext}.json"
             dst = PUB_ENTRIES / f"{slug}.{ext}.json"
-            shutil.copy2(src, dst)
+            data = json.loads(src.read_text(encoding="utf-8"))
+            # The filename is the public identifier used by the app and manifest.
+            # Generated titles can leave punctuation-based aliases in the payload.
+            data["slug"] = slug
+            dst.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             copied += 1
 
     manifest.extend(meta for _slug, meta in to_add)
